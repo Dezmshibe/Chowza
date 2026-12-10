@@ -1,92 +1,133 @@
-
-import "@supabase/functions-js/edge-runtime.d.ts";
+﻿import "@supabase/functions-js/edge-runtime.d.ts";
 import { withSupabase } from "@supabase/server";
+import { getCorsHeaders, requireCsrf } from "../_shared/csrf.ts";
+import {
+  checkRateLimit,
+  getClientIp,
+  rateLimitResponse,
+} from "../_shared/rateLimit.ts";
+import { verifyTrackingToken } from "../_shared/trackingToken.ts";
 
 type RegisterRequest = {
-  orderNumber: number | string;
-  customerPhone: string;
+  trackingToken: string;
   token: string;
   platform: string;
 };
 
-function normalizeSouthAfricanPhone(phone: string): string {
-  const digits = phone.replace(/\D/g, "");
-
-  if (digits.startsWith("0027")) return `27${digits.slice(4)}`;
-  if (digits.startsWith("27")) return digits;
-  if (digits.startsWith("0")) return `27${digits.slice(1)}`;
-
-  return digits;
-}
-
 export default {
   fetch: withSupabase(
-    { auth: ["publishable"] },
+    {
+      auth: ["publishable"],
+      cors: {
+        headers: {
+          "Access-Control-Allow-Origin": "*",
+          "Access-Control-Allow-Headers":
+            "authorization, x-client-info, apikey, content-type, x-csrf-token",
+          "Access-Control-Allow-Methods": "POST, OPTIONS",
+        },
+      },
+    },
     async (req, ctx) => {
+      const corsHeaders = getCorsHeaders(req);
+
       try {
+        if (req.method === "OPTIONS") {
+          return new Response("ok", {
+            status: 200,
+            headers: corsHeaders,
+          });
+        }
+
+        const csrfError = await requireCsrf(req);
+        if (csrfError) return csrfError;
+
         if (req.method !== "POST") {
           return Response.json(
             { success: false, error: "Method not allowed." },
-            { status: 405 },
+            { status: 405, headers: corsHeaders },
           );
         }
 
         const body = (await req.json()) as RegisterRequest;
 
-        const orderNumber = Number(body.orderNumber);
-        const customerPhone = body.customerPhone?.trim();
+        const trackingToken = body.trackingToken?.trim();
         const token = body.token?.trim();
         const platform = body.platform?.toLowerCase();
 
         if (
-          !Number.isInteger(orderNumber) ||
-          orderNumber <= 0 ||
-          !customerPhone ||
+          !trackingToken ||
           !token ||
+          token.length > 4096 ||
           !["android", "ios"].includes(platform)
         ) {
           return Response.json(
             { success: false, error: "Invalid subscription details." },
-            { status: 400 },
+            { status: 400, headers: corsHeaders },
           );
         }
 
-        const normalizedPhone =
-          normalizeSouthAfricanPhone(customerPhone);
+        const orderId = await verifyTrackingToken(trackingToken);
 
-        if (!/^27\d{9}$/.test(normalizedPhone)) {
+        if (!orderId) {
           return Response.json(
-            { success: false, error: "Invalid phone number." },
-            { status: 400 },
+            { success: false, error: "Invalid or expired tracking session." },
+            { status: 401, headers: corsHeaders },
           );
         }
 
-        const { data: orders, error: lookupError } =
+        let clientIp: string;
+
+        try {
+          clientIp = getClientIp(req);
+        } catch {
+          return Response.json(
+            { success: false, error: "Notification registration is temporarily unavailable." },
+            { status: 503, headers: corsHeaders },
+          );
+        }
+
+        const ipLimit = await checkRateLimit(
+          ctx.supabaseAdmin,
+          `customer-push:ip:${clientIp}`,
+          20,
+          900,
+        );
+
+        if (!ipLimit.allowed) {
+          return rateLimitResponse(ipLimit.retryAfterSeconds, corsHeaders);
+        }
+
+        const orderLimit = await checkRateLimit(
+          ctx.supabaseAdmin,
+          `customer-push:order:${orderId}`,
+          10,
+          900,
+        );
+
+        if (!orderLimit.allowed) {
+          return rateLimitResponse(orderLimit.retryAfterSeconds, corsHeaders);
+        }
+
+        const { data: order, error: lookupError } =
           await ctx.supabaseAdmin
             .from("orders")
-            .select("id, customer_phone")
-            .eq("order_number", orderNumber)
-            .limit(1);
+            .select("id")
+            .eq("id", orderId)
+            .maybeSingle();
 
         if (lookupError) {
           console.error("Order lookup failed:", lookupError);
 
           return Response.json(
             { success: false, error: "Could not verify the order." },
-            { status: 500 },
+            { status: 500, headers: corsHeaders },
           );
         }
 
-        const order = orders?.find(
-          (candidate) =>
-            normalizeSouthAfricanPhone(candidate.customer_phone) ===
-            normalizedPhone,
-        );
-
         if (!order) {
           return Response.json(
-            { success: false, error: "Order verification failed." },
-            { status: 404 },
+            { success: false, error: "Order not found." },
+            { status: 404, headers: corsHeaders },
           );
         }
 
@@ -108,20 +149,22 @@ export default {
 
           return Response.json(
             { success: false, error: "Could not save notification subscription." },
-            { status: 500 },
+            { status: 500, headers: corsHeaders },
           );
         }
 
-        return Response.json({ success: true });
+        return Response.json(
+          { success: true },
+          { headers: corsHeaders },
+        );
       } catch (error) {
         console.error("Customer push registration error:", error);
 
         return Response.json(
           { success: false, error: "Something went wrong." },
-          { status: 500 },
+          { status: 500, headers: corsHeaders },
         );
       }
     },
   ),
 };
-

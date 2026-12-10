@@ -1,7 +1,7 @@
-
-import { Capacitor } from '@capacitor/core';
+﻿import { Capacitor } from '@capacitor/core';
 import { PushNotifications } from '@capacitor/push-notifications';
 import { supabase } from './supabase';
+import { getCsrfToken } from './csrf';
 
 let registrationStarted = false;
 
@@ -25,13 +25,10 @@ export async function registerCustomerPushNotifications(): Promise<void> {
   registrationStarted = true;
 
   try {
-    // Attach listeners before performing any asynchronous setup.
     await PushNotifications.addListener('registration', (token) => {
       customerFcmToken = token.value;
-
       console.log('[Chowza Customer] FCM registration successful.');
       console.log('[Chowza Customer] Token captured successfully.');
-      
     });
 
     await PushNotifications.addListener('registrationError', (error) => {
@@ -75,32 +72,39 @@ export async function registerCustomerPushNotifications(): Promise<void> {
     }
 
     console.log('[Chowza Customer] Starting FCM registration...');
-
     await PushNotifications.register();
-
   } catch (error) {
     registrationStarted = false;
     console.error('[Chowza Customer] Setup failed:', error);
   }
 }
+
 export async function subscribeCustomerToOrder(
-  orderNumber: string | number,
-  customerPhone: string,
+  trackingToken: string,
 ): Promise<boolean> {
   if (!customerFcmToken) {
     console.warn('[Chowza Customer] No FCM token available.');
     return false;
   }
 
+  if (!trackingToken) {
+    console.warn('[Chowza Customer] No tracking token available.');
+    return false;
+  }
+
   try {
+    const csrfToken = await getCsrfToken();
+
     const { data, error } = await supabase.functions.invoke(
       'register-customer-order-push',
       {
         body: {
-          orderNumber,
-          customerPhone,
+          trackingToken,
           token: customerFcmToken,
           platform: Capacitor.getPlatform(),
+        },
+        headers: {
+          'x-csrf-token': csrfToken,
         },
       },
     );

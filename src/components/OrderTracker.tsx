@@ -14,6 +14,7 @@ import {
 import { supabase } from '../lib/supabase';
 import { useApp } from '../context/AppContext';
 import { subscribeCustomerToOrder } from '../lib/customerPushNotifications';
+import { getCsrfToken } from '../lib/csrf';
 
 type OrderStatus =
   | 'pending'
@@ -56,14 +57,15 @@ export const OrderTracker: React.FC = () => {
   );
 
   const [phoneInput, setPhoneInput] = useState(
-    () => sessionStorage.getItem('chowza_tracking_phone') || trackingPhone,
+    () => trackingPhone,
   );
-
+const [trackingToken, setTrackingToken] = useState(
+  () => sessionStorage.getItem('chowza_tracking_token') || '',
+);
   const [order, setOrder] = useState<TrackedOrder | null>(null);
   const [isSearching, setIsSearching] = useState(false);
   const [searched, setSearched] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
-
   // Manually search for an order.
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -72,10 +74,13 @@ export const OrderTracker: React.FC = () => {
     setSearched(true);
     setErrorMessage('');
     setOrder(null);
+    setTrackingToken('');
 
     try {
       const cleanOrderNumber = orderNumberInput.trim().replace(/^#/, '');
       const cleanPhone = phoneInput.trim();
+
+      const csrfToken = await getCsrfToken();
 
       const { data, error } = await supabase.functions.invoke(
         'track-order',
@@ -84,6 +89,9 @@ export const OrderTracker: React.FC = () => {
             orderNumber: cleanOrderNumber,
             customerPhone: cleanPhone,
           },
+          headers: {
+            'x-csrf-token': csrfToken,
+          },
         },
       );
 
@@ -91,23 +99,28 @@ export const OrderTracker: React.FC = () => {
         throw new Error(error.message || 'Could not track your order.');
       }
 
-      if (!data?.success || !data?.order) {
+      if (!data?.success || !data?.order || !data?.trackingToken) {
         throw new Error(
-          data?.error ||
-            'No matching order was found. Please check your details.',
+          data?.error || 'Could not establish a secure tracking session.',
         );
       }
 
-      // Save details only after the order has been verified.
+      // Store the verified order and its temporary tracking credential.
       sessionStorage.setItem('chowza_tracking_order', cleanOrderNumber);
-      sessionStorage.setItem('chowza_tracking_phone', cleanPhone);
+      sessionStorage.setItem(
+        'chowza_tracking_token',
+        data.trackingToken,
+      );
 
+      // Remove the previous phone-number storage.
+      sessionStorage.removeItem('chowza_tracking_phone');
+
+      setTrackingToken(data.trackingToken);
       setTrackingLookup(cleanOrderNumber, cleanPhone);
       setOrder(data.order);
 
       const subscribed = await subscribeCustomerToOrder(
-        cleanOrderNumber,
-        cleanPhone,
+        data.trackingToken,
       );
 
       console.log(
@@ -127,12 +140,16 @@ export const OrderTracker: React.FC = () => {
     }
   };
 
-  // Restore and verify the previous order after a page refresh.
+  // Restore an existing tracking session after a page refresh.
   useEffect(() => {
     const savedOrder = sessionStorage.getItem('chowza_tracking_order');
-    const savedPhone = sessionStorage.getItem('chowza_tracking_phone');
+    const savedToken = sessionStorage.getItem('chowza_tracking_token');
 
-    if (!savedOrder || !savedPhone) return;
+    // Old phone-only sessions must be verified again.
+    if (!savedOrder || !savedToken) {
+      sessionStorage.removeItem('chowza_tracking_phone');
+      return;
+    }
 
     const restoreOrder = async () => {
       setIsSearching(true);
@@ -140,12 +157,16 @@ export const OrderTracker: React.FC = () => {
       setErrorMessage('');
 
       try {
+        const csrfToken = await getCsrfToken();
+
         const { data, error } = await supabase.functions.invoke(
           'track-order',
           {
             body: {
-              orderNumber: savedOrder,
-              customerPhone: savedPhone,
+              trackingToken: savedToken,
+            },
+            headers: {
+              'x-csrf-token': csrfToken,
             },
           },
         );
@@ -156,22 +177,28 @@ export const OrderTracker: React.FC = () => {
 
         if (!data?.success || !data?.order) {
           throw new Error(
-            data?.error ||
-              'No matching order was found. Please check your details.',
+            data?.error || 'Could not restore your tracking session.',
           );
         }
 
-        setTrackingLookup(savedOrder, savedPhone);
+        setTrackingToken(savedToken);
+        setTrackingLookup(savedOrder, '');
         setOrder(data.order);
 
-        void subscribeCustomerToOrder(savedOrder, savedPhone);
+        void subscribeCustomerToOrder(savedToken);
       } catch (error) {
+        console.error('Order restoration error:', error);
+
+        sessionStorage.removeItem('chowza_tracking_token');
+        sessionStorage.removeItem('chowza_tracking_order');
+
+        setTrackingToken('');
         setOrder(null);
 
         setErrorMessage(
           error instanceof Error
             ? error.message
-            : 'Could not restore your order.',
+            : 'Could not restore your order. Please verify it again.',
         );
       } finally {
         setIsSearching(false);
@@ -183,16 +210,20 @@ export const OrderTracker: React.FC = () => {
 
   // Automatically check for order status changes every five seconds.
   useEffect(() => {
-    if (!order || !trackingPhone) return;
+    if (!order || !trackingToken) return;
 
     const checkOrderStatus = async () => {
       try {
+        const csrfToken = await getCsrfToken();
+
         const { data, error } = await supabase.functions.invoke(
           'track-order',
           {
             body: {
-              orderNumber: order.orderNumber,
-              customerPhone: trackingPhone,
+              trackingToken,
+            },
+            headers: {
+              'x-csrf-token': csrfToken,
             },
           },
         );
@@ -215,11 +246,8 @@ export const OrderTracker: React.FC = () => {
     return () => {
       window.clearInterval(interval);
     };
-  }, [order, trackingPhone]);
-
-    
-
-  const statusSteps: {
+  }, [order?.id, trackingToken]);
+    const statusSteps: {
     key: OrderStatus;
     label: string;
     icon: React.ReactNode;

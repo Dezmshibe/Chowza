@@ -361,8 +361,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [isCartOpen, setIsCartOpen] = useState(false);
 
   // Tracking query
-  const [trackingOrderId, setTrackingOrderId] = useState<string>('001');
-  const [trackingPhone, setTrackingPhone] = useState<string>('27712345678');
+  const [trackingOrderId, setTrackingOrderId] = useState<string>('');
+const [trackingPhone, setTrackingPhone] = useState<string>('');
 
   // Flash messages
   const [flashMessages, setFlashMessages] = useState<FlashMessage[]>([]);
