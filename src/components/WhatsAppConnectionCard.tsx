@@ -351,15 +351,18 @@ export const WhatsAppConnectionCard: React.FC<Props> = ({
               }
             }
           },
-          {
+                    {
             config_id: META_CONFIG_ID,
             auth_type: "rerequest",
             response_type: "code",
             override_default_response_type: true,
             extras: {
               setup: {},
+              featureType: "whatsapp_business_app_onboarding", // 🔥 REQUIRED FOR v4
+              sessionInfoVersion: "3",                         // 🔥 REQUIRED FOR v4
             },
           }
+          
         );
       });
     };
