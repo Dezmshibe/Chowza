@@ -1,4 +1,3 @@
-
 import React, {
   useCallback,
   useEffect,
@@ -20,6 +19,7 @@ declare global {
   interface Window {
     FB?: {
       init: (options: Record<string, unknown>) => void;
+      getLoginStatus: (callback: (response: any) => void) => void; // <-- ADDED
       login: (
         callback: (response: {
           authResponse?: {
@@ -226,20 +226,6 @@ export const WhatsAppConnectionCard: React.FC<Props> = ({
 
     // Register the message listener before opening Meta Login.
     const onMessage = (event: MessageEvent) => {
-      console.log("[Chowza Meta] RAW MESSAGE RECEIVED:", {
-  origin: event.origin,
-  dataType: typeof event.data,
-  isString: typeof event.data === "string",
-  messageLength:
-    typeof event.data === "string"
-      ? event.data.length
-      : undefined,
-  dataKeys:
-    event.data && typeof event.data === "object"
-      ? Object.keys(event.data)
-      : [],
-  signupActive: signupLaunchRef.current,
-});
       if (!active || !signupLaunchRef.current) {
         return;
       }
@@ -263,65 +249,26 @@ export const WhatsAppConnectionCard: React.FC<Props> = ({
         return;
       }
 
-      
-      // Facebook can send internal SDK messages that are not JSON.
-      // Ignore those instead of treating them as signup failures.
-     const rawMessage = event.data.trim();
-const safePreview = rawMessage
-  .slice(0, 1000)
-  .replace(
-    /("(?:access_token|token|code|authorization|auth_code|secret)"\s*:\s*")[^"]*"/gi,
-    '$1[REDACTED]"'
-  )
-  .replace(
-    /(access_token|authorization|code)=([^&\s]+)/gi,
-    "$1=[REDACTED]"
-  );
+      const rawMessage = event.data.trim();
+      const firstBrace = rawMessage.indexOf("{");
+      const lastBrace = rawMessage.lastIndexOf("}");
 
-console.log("[Chowza Meta] Message preview:", safePreview);
-const firstBrace = rawMessage.indexOf("{");
-const lastBrace = rawMessage.lastIndexOf("}");
-console.log("[Chowza Meta] Safe message diagnostics:", {
-  origin: event.origin,
-  dataType: typeof event.data,
-  messageLength: rawMessage.length,
-  hasJsonObject: firstBrace >= 0 && lastBrace > firstBrace,
-  containsSignupEvent: rawMessage.includes("WA_EMBEDDED_SIGNUP"),
-  containsFinishEvent: rawMessage.includes("FINISH"),
-  containsCancelEvent: rawMessage.includes("CANCEL"),
-  containsErrorEvent: rawMessage.includes("ERROR"),
-});
+      if (firstBrace < 0 || lastBrace <= firstBrace) {
+        return;
+      }
 
-if (firstBrace < 0 || lastBrace <= firstBrace) {
-  console.warn("[Chowza Meta] No JSON payload found in message.");
-  return;
-}
+      let payload: any;
 
-let payload: any;
-
-try {
-  payload = JSON.parse(
-    rawMessage.slice(firstBrace, lastBrace + 1)
-  );
-} catch (err){
-  console.error("[Chowza Meta] Embedded JSON parsing failed:", {
-    error: err instanceof Error ? err.message : "Unknown error",
-  });
-  return;
-}
-
-console.log("[Chowza Meta] Parsed message:", {
-  type: payload?.type,
-  event: payload?.event,
-  dataKeys: Object.keys(payload?.data || {}),
-});
-
-      console.log("[Chowza Meta] Parsed message:", {
-        keys: Object.keys(payload || {}),
-        type: payload?.type,
-        event: payload?.event,
-        dataKeys: Object.keys(payload?.data || {}),
-      });
+      try {
+        payload = JSON.parse(
+          rawMessage.slice(firstBrace, lastBrace + 1)
+        );
+      } catch (err) {
+        console.error("[Chowza Meta] Embedded JSON parsing failed:", {
+          error: err instanceof Error ? err.message : "Unknown error",
+        });
+        return;
+      }
 
       if (payload?.type !== "WA_EMBEDDED_SIGNUP") {
         return;
@@ -349,18 +296,20 @@ console.log("[Chowza Meta] Parsed message:", {
         loginStartedRef.current = false;
         setConnecting(false);
         setNotice("WhatsApp setup was cancelled.");
-            } else if (payload.event === "ERROR") {
+      } else if (payload.event === "ERROR") {
         signupLaunchRef.current = false;
         loginStartedRef.current = false;
         setConnecting(false);
         setError("Meta reported an error during WhatsApp setup.");
       }
     };
+    
     // Register Meta's Embedded Signup event listener
     // BEFORE opening the Facebook Login dialog.
     window.addEventListener("message", onMessage);
 
     console.log("[Chowza Meta] Message listener registered.");
+    
     const initializeSdk = () => {
       if (!window.FB || loginStartedRef.current) {
         return;
@@ -377,39 +326,42 @@ console.log("[Chowza Meta] Parsed message:", {
 
       console.log("[Chowza Meta] Opening Embedded Signup.");
 
-      window.FB.login(
-        (response) => {
-          const code = response.authResponse?.code;
+      // 🔥 THE FIX: Wrap FB.login inside FB.getLoginStatus
+      window.FB.getLoginStatus(() => {
+        window.FB?.login(
+          (response) => {
+            const code = response.authResponse?.code;
 
-          console.log("[Chowza Meta] Login result:", {
-            status: response.status,
-            hasAuthorizationCode: Boolean(code),
-          });
+            console.log("[Chowza Meta] Login result:", {
+              status: response.status,
+              hasAuthorizationCode: Boolean(code),
+            });
 
-          if (code) {
-            signupRef.current.code = code;
+            if (code) {
+              signupRef.current.code = code;
 
-            void completeSignupIfReady();
-          } else {
-            // Meta can send intermediate callbacks without a code.
-            // Keep the signup listener active while waiting for FINISH.
-            if (active && signupLaunchRef.current) {
-              setNotice(
-                "Waiting for WhatsApp signup to finish in Meta…",
-              );
+              void completeSignupIfReady();
+            } else {
+              // Meta can send intermediate callbacks without a code.
+              // Keep the signup listener active while waiting for FINISH.
+              if (active && signupLaunchRef.current) {
+                setNotice(
+                  "Waiting for WhatsApp signup to finish in Meta…",
+                );
+              }
             }
+          },
+          {
+            config_id: META_CONFIG_ID,
+            auth_type: "rerequest",
+            response_type: "code",
+            override_default_response_type: true,
+            extras: {
+              setup: {},
+            },
           }
-        },
-       {
-  config_id: META_CONFIG_ID,
-  auth_type: "rerequest",
-  response_type: "code",
-  override_default_response_type: true,
-  extras: {
-    setup: {},
-  },
-}, 
-      );
+        );
+      });
     };
 
     // The SDK calls fbAsyncInit after it has loaded.

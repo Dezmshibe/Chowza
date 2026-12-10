@@ -1,6 +1,6 @@
-
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import basicSsl from '@vitejs/plugin-basic-ssl'; // <-- ADD THIS
 import path from 'path';
 import { defineConfig, loadEnv } from 'vite';
 
@@ -19,18 +19,23 @@ export default defineConfig(({ mode }) => {
   });
 
   return {
-    plugins: [react(), tailwindcss()],
+    plugins: [
+      react(), 
+      tailwindcss(),
+      basicSsl() // <-- ADD THIS
+    ], 
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
       },
     },
-   server: {
-  allowedHosts: [
-    'hopkins-pty-fighting-recycling.trycloudflare.com',
-  ],
-  hmr: process.env.DISABLE_HMR !== 'true',
-  watch: process.env.DISABLE_HMR === 'true' ? null : {},
-},
+    server: {
+      https: true, // <-- ADD THIS
+      allowedHosts: [
+        'hopkins-pty-fighting-recycling.trycloudflare.com',
+      ],
+      hmr: process.env.DISABLE_HMR !== 'true',
+      watch: process.env.DISABLE_HMR === 'true' ? null : {},
+    },
   };
 });
